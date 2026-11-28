@@ -177,6 +177,33 @@ pub struct Plan {
     pub notes: Vec<String>,
 }
 
+/// The automatic amplitude in DAC codes: 300 for QPSK; 420 for 8PSK and 16APSK, whose tables
+/// are scaled to the worst case (tx_dvbs.py). Above about 430 the output compresses.
+pub fn auto_amp(modulation: &str) -> u32 {
+    if modulation == "qpsk" {
+        300
+    } else {
+        420
+    }
+}
+
+/// Amplitude in DAC codes for a power in dB against the automatic amplitude; 0 dB = automatic.
+pub fn amp_for_db(modulation: &str, db: f64) -> u32 {
+    if db >= 0.0 {
+        return 0;
+    }
+    ((auto_amp(modulation) as f64 * 10f64.powf(db / 20.0)).round() as u32).clamp(1, 480)
+}
+
+/// Power in dB against the automatic amplitude for an amplitude in DAC codes (0 = automatic).
+pub fn db_for_amp(modulation: &str, amp: u32) -> f64 {
+    if amp == 0 {
+        0.0
+    } else {
+        20.0 * (amp as f64 / auto_amp(modulation) as f64).log10()
+    }
+}
+
 pub fn plan(c: &RfConfig) -> Result<Plan, String> {
     if !(BAND.0..=BAND.1).contains(&c.freq_mhz) {
         return Err("transmission only in the 13 cm band (2300..2450 MHz)".into());
@@ -191,13 +218,7 @@ pub fn plan(c: &RfConfig) -> Result<Plan, String> {
         _ => auto_sps_qpsk(c.baud),
     };
     let a16s8 = m == "16apsk" && c.baud == 1_000_000;
-    let amp = if c.amp != 0 {
-        c.amp
-    } else if m != "qpsk" {
-        420
-    } else {
-        300
-    };
+    let amp = if c.amp != 0 { c.amp } else { auto_amp(m) };
     if !(1..=480).contains(&amp) {
         return Err("amplitude must be 1 .. 480 DAC codes".into());
     }

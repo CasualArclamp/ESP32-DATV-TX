@@ -328,6 +328,9 @@ pub struct MediaConfig {
     /// Address of the network stream, as FFmpeg takes it.
     pub url: String,
     pub camera: String,
+    /// The camera's picture sizes (camera_modes), found when the transmission starts; not
+    /// saved. Empty = the camera's own default size.
+    pub camera_modes: Vec<CameraMode>,
     /// Video file: encode all of it to a transport stream before transmitting, instead of
     /// while transmitting. The encoder may then be slower than real time.
     pub pre_encode: bool,
@@ -365,6 +368,7 @@ impl Default for MediaConfig {
             video_kbps: 0,
             url: "udp://127.0.0.1:1234".into(),
             camera: String::new(),
+            camera_modes: Vec::new(),
             pre_encode: false,
             watchdog: true,
             vbv_s: 0.0,
@@ -427,6 +431,72 @@ pub fn dshow_devices(ffmpeg: &str) -> (Vec<String>, Vec<String>) {
         }
     }
     (v, a)
+}
+
+/// A picture size that a DirectShow camera offers, with the highest frame rate for it and
+/// the format (`-vcodec` or `-pixel_format` and its value) that gives that rate.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CameraMode {
+    pub w: u32,
+    pub h: u32,
+    pub fps: f32,
+    pub format: (String, String),
+}
+
+impl CameraMode {
+    /// 16:9 within 2 % (864x480 is 1.8:1).
+    pub fn wide(&self) -> bool {
+        let r = self.w as f32 / self.h.max(1) as f32;
+        (r / (16.0 / 9.0) - 1.0).abs() <= 0.02
+    }
+}
+
+/// The picture sizes of a DirectShow camera (FFmpeg's `-list_options true`).
+pub fn camera_modes(ffmpeg: &str, camera: &str) -> Vec<CameraMode> {
+    let out = hidden(Command::new(ffmpeg).args(["-hide_banner", "-list_options", "true", "-f", "dshow", "-i"]))
+        .arg(format!("video={camera}"))
+        .stdin(Stdio::null())
+        .output();
+    match out {
+        Ok(out) => parse_camera_modes(&String::from_utf8_lossy(&out.stderr)),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// Reads lines such as `vcodec=mjpeg  min s=1280x720 fps=5 max s=1280x720 fps=30` and keeps,
+/// for each size, the format with the highest frame rate.
+pub fn parse_camera_modes(text: &str) -> Vec<CameraMode> {
+    let mut modes: Vec<CameraMode> = Vec::new();
+    for l in text.lines() {
+        let Some(i) = l.find(" max s=") else { continue };
+        let Some(format) = l[..i]
+            .split_whitespace()
+            .find_map(|w| w.split_once('=').filter(|(k, _)| *k == "vcodec" || *k == "pixel_format"))
+        else {
+            continue;
+        };
+        let mut it = l[i + 7..].split_whitespace();
+        let Some((w, h)) = it.next().and_then(|s| s.split_once('x')) else { continue };
+        let (Ok(w), Ok(h)) = (w.parse::<u32>(), h.parse::<u32>()) else { continue };
+        let fps = it.find_map(|s| s.strip_prefix("fps=")).and_then(|f| f.parse::<f32>().ok()).unwrap_or(0.0);
+        let m = CameraMode { w, h, fps, format: (format.0.to_string(), format.1.to_string()) };
+        match modes.iter_mut().find(|x| x.w == w && x.h == h) {
+            Some(x) if x.fps < fps => *x = m,
+            Some(_) => {}
+            None => modes.push(m),
+        }
+    }
+    modes
+}
+
+/// The 16:9 camera size for a picture `w` px wide at `fps`: the smallest one at least `w`
+/// wide that gives the frame rate, else the widest that gives it. None if the camera has
+/// no 16:9 size.
+pub fn pick_camera_mode(modes: &[CameraMode], w: u32, fps: u32) -> Option<&CameraMode> {
+    let wide: Vec<&CameraMode> = modes.iter().filter(|m| m.wide()).collect();
+    let fast: Vec<&CameraMode> = wide.iter().copied().filter(|m| m.fps + 0.5 >= fps as f32).collect();
+    let set = if fast.is_empty() { wide } else { fast };
+    set.iter().copied().filter(|m| m.w >= w).min_by_key(|m| m.w).or_else(|| set.iter().copied().max_by_key(|m| m.w))
 }
 
 /// How the encoder is doing, from FFmpeg's progress reports.
@@ -632,7 +702,17 @@ pub fn encode_plan(m: &MediaConfig, capacity: f64, installed: &[String]) -> Resu
             if m.camera.is_empty() {
                 return Err("choose a camera".into());
             }
-            a.extend(["-f", "dshow", "-rtbufsize", "64M", "-i"].map(s));
+            a.extend(["-f", "dshow", "-rtbufsize", "64M"].map(s));
+            // Without a size the camera sends its default, often 640x480 (4:3): ask for a
+            // 16:9 size, in the format that gives it the highest frame rate.
+            if let Some(c) = pick_camera_mode(&m.camera_modes, w, fps) {
+                a.push(format!("-{}", c.format.0));
+                a.push(c.format.1.clone());
+                a.extend(["-video_size".to_string(), format!("{}x{}", c.w, c.h)]);
+            }
+            // a camera with no 16:9 size: cut the top and bottom off (a 16:9 picture is not changed)
+            vf.insert_str(0, "crop=iw:min(ih\\,trunc(iw*9/32)*2),");
+            a.push(s("-i"));
             a.push(if sound {
                 format!("video={}:audio={}", m.camera, m.microphone)
             } else {

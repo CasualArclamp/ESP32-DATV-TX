@@ -54,6 +54,14 @@ capacity as in `tx_dvbs.py`, or set them yourself:
 
   ![Network stream](docs/network.png)
 
+- **Power**: the output level in dB below full drive, 0 to -40 dB. It sets the DAC
+  amplitude (0 dB = 300 DAC codes for QPSK, 420 for 8PSK and 16APSK). The firmware has no
+  other power control. The level is set when the transmission starts. At low levels the
+  carrier leak stays the same, so the carrier suppression becomes worse. `--power -10` on
+  the command line.
+- **Camera**: the program asks the camera for a 16:9 size for the picture width, in the
+  format that gives the highest frame rate (often MJPEG). If the camera has no 16:9 size,
+  the program cuts the top and bottom of its picture.
 - **Speed**: encoder effort from Fastest to Slowest. Slower gives a better picture for the
   same bit rate and needs more processor.
 - **Width** up to 1920 px (1080p) and **frame rate** up to 60 fps. The channel still carries

@@ -10,7 +10,7 @@ use crate::link::{Link, SerialLink, SimLink};
 use crate::plan::{plan, start_command, AnyEncoder, RfConfig};
 use crate::preview::{Preview, Shared};
 use crate::source::{
-    encode_plan, installed_encoders, pre_encode, queue_packets, Codec, EncStats, Log, MediaConfig, SourceKind, TsSource,
+    camera_modes, encode_plan, installed_encoders, pick_camera_mode, pre_encode, queue_packets, Codec, EncStats, Log, MediaConfig, SourceKind, TsSource,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -133,7 +133,17 @@ fn run(cfg: &TxConfig, status: &Mutex<Status>, stop: &AtomicBool, log: &Log, pic
         SourceKind::TsFile => TsSource::ts_file(&cfg.media.path, log, false, queue)?,
         _ => {
             let installed = installed_encoders(&cfg.media.ffmpeg)?;
-            let ep = encode_plan(&cfg.media, p.capacity, &installed)?;
+            let mut media = cfg.media.clone();
+            if media.source == SourceKind::Camera && media.camera_modes.is_empty() {
+                media.camera_modes = camera_modes(&media.ffmpeg, &media.camera);
+            }
+            let ep = encode_plan(&media, p.capacity, &installed)?;
+            if media.source == SourceKind::Camera {
+                log.push(match pick_camera_mode(&media.camera_modes, ep.width, ep.fps) {
+                    Some(c) => format!("camera: {}x{} {}={}, cut to 16:9 if needed", c.w, c.h, c.format.0, c.format.1),
+                    None => "camera: no 16:9 size found, its picture is cut to 16:9".to_string(),
+                });
+            }
             let line = ep.summary(cfg.media.codec);
             log.push(format!("{line} (channel capacity {:.0} kb/s)", p.capacity / 1e3));
             {
@@ -161,8 +171,9 @@ fn run(cfg: &TxConfig, status: &Mutex<Status>, stop: &AtomicBool, log: &Log, pic
                     s.live_encode = true;
                     s.video_kbps = ep.video_bps / 1000;
                 }
-                live = Some((cfg.media.clone(), installed, ep.video_bps));
-                TsSource::ffmpeg(&cfg.media, &ep, log, queue, None)?
+                let src = TsSource::ffmpeg(&media, &ep, log, queue, None)?;
+                live = Some((media, installed, ep.video_bps));
+                src
             }
         }
     };

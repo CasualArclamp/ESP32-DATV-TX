@@ -5,7 +5,7 @@
 //! the ESP32-C3 over USB, like host/tx_dvbs.py of the ESP32-DATV project by SP8ESA.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use datv_tx::plan::{plan, Plan};
+use datv_tx::plan::{amp_for_db, auto_amp, db_for_amp, plan, Plan};
 use datv_tx::prefs;
 use datv_tx::source::{dshow_devices, encode_plan, encoder_label, has_bframes_option, installed_encoders, AudioCodec, Codec, Log, SourceKind, SPEEDS};
 use datv_tx::tx::{Session, TxConfig};
@@ -210,6 +210,21 @@ impl App {
                 });
                 ui.end_row();
             }
+            ui.label("Power");
+            let m = rf.modulation().to_string();
+            let mut db = db_for_amp(&m, rf.amp);
+            let r = ui
+                .add(egui::Slider::new(&mut db, -40.0..=0.0).step_by(0.5).fixed_decimals(1).suffix(" dB"))
+                .on_hover_text(format!(
+                    "Output power against full drive (0 dB = amplitude {} DAC codes for this modulation). \
+                     The level is set when the transmission starts. At low levels the carrier leak stays, \
+                     so the carrier suppression becomes worse. Amplitude under More sets the DAC codes directly.",
+                    auto_amp(&m)
+                ));
+            if r.changed() {
+                rf.amp = amp_for_db(&m, db);
+            }
+            ui.end_row();
         });
         ui.collapsing("More", |ui| {
             let rf = &mut self.cfg.rf;

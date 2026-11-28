@@ -191,6 +191,7 @@ pub const USAGE: &str = "\
   --pilots            DVB-S2 pilots
   --invert, --swap-iq spectrum inversion, I/Q swap
   --ppm N             crystal error of the board
+  --power DB          output power against the automatic amplitude, -40..0 dB
   --amp N             DAC amplitude 1..480 (0 = automatic)
   --no-cal            no DC / I/Q trim
   --codec C           video codec: h264, hevc (h265), vvc (h266), av1
@@ -230,6 +231,7 @@ fn num<T: std::str::FromStr>(k: &str, v: String) -> Result<T, String> {
 /// Applies command line options to a configuration.
 pub fn apply_args(c: &mut TxConfig, args: &[String]) -> Result<(), String> {
     let mut i = 0;
+    let mut power: Option<f64> = None; // applied at the end, when the modulation is known
     while i < args.len() {
         let k = args[i].as_str();
         i += 1;
@@ -251,6 +253,13 @@ pub fn apply_args(c: &mut TxConfig, args: &[String]) -> Result<(), String> {
             "--swap-iq" => c.rf.swap_iq = true,
             "--ppm" => c.rf.ppm = num(k, val()?)?,
             "--amp" => c.rf.amp = num(k, val()?)?,
+            "--power" => {
+                let db: f64 = num(k, val()?)?;
+                if !(-40.0..=0.0).contains(&db) {
+                    return Err(format!("--power {db}: -40 .. 0 dB"));
+                }
+                power = Some(db);
+            }
             "--no-cal" => set_cal(&mut c.rf, false),
             "--codec" => {
                 let v = val()?;
@@ -320,6 +329,9 @@ pub fn apply_args(c: &mut TxConfig, args: &[String]) -> Result<(), String> {
             "--port" => c.port = val()?,
             _ => return Err(format!("unknown option {k}")),
         }
+    }
+    if let Some(db) = power {
+        c.rf.amp = crate::plan::amp_for_db(c.rf.modulation(), db);
     }
     Ok(())
 }
